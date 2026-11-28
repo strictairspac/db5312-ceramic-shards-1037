@@ -40,6 +40,8 @@ async function refresh() {
     const result = await Promise.all([state.spec || api('/spec'),api('/cases'),api('/runs'),api('/evidence'),api('/audit')]);
     if (revision !== key) return;
     [state.spec,state.cases,state.runs,state.evidence,state.audit]=result;
+    state.quota = page==='runs'&&id ? await api(`/runs/${id}/quota`).catch(()=>null) : null;
+    if (revision !== key) return;
   } catch (error) {
     if (revision !== key) return;
     if (!document.getElementById('message')) app.innerHTML='<main><div id="message" role="alert"></div><button id="retry">重试</button></main>';

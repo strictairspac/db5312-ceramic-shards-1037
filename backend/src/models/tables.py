@@ -1,5 +1,5 @@
-from sqlalchemy import (JSON, Column, ForeignKey, Integer, MetaData, String,
-                        Table, Text)
+from sqlalchemy import (JSON, BigInteger, Column, ForeignKey, Integer,
+                        MetaData, String, Table, Text)
 
 schema = MetaData()
 users = Table('accounts', schema,
@@ -38,3 +38,24 @@ audit = Table('audit_events', schema,
     Column('action', String(32), nullable=False),
     Column('reference', String(50), nullable=False),
     Column('created_at', String(32), nullable=False))
+kiln_quotas = Table('kiln_quotas', schema,
+    Column('id', Integer, primary_key=True),
+    Column('node_id', String(64), nullable=False, unique=True),
+    Column('quota_bytes', BigInteger, nullable=False),
+    Column('updated_by', String(40), nullable=False),
+    Column('updated_at', String(32), nullable=False))
+run_quotas = Table('run_quotas', schema,
+    Column('run_id', ForeignKey('business_runs.id'), primary_key=True),
+    Column('demand', JSON, nullable=False),
+    Column('ready', Integer, nullable=False, default=0))
+quota_loans = Table('quota_loans', schema,
+    Column('id', Integer, primary_key=True),
+    Column('run_id', ForeignKey('business_runs.id'), nullable=False, index=True),
+    Column('borrower_node', String(64), nullable=False),
+    Column('lender_node', String(64), nullable=False),
+    Column('bytes', BigInteger, nullable=False),
+    Column('created_at', String(32), nullable=False),
+    Column('returned_at', String(32)))
+allocator_mutex = Table('allocator_mutex', schema,
+    Column('id', Integer, primary_key=True),
+    Column('note', String(64), nullable=False))

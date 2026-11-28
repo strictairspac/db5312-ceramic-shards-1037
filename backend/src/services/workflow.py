@@ -6,8 +6,8 @@ from sqlalchemy import and_, or_, select
 
 from src.config.settings import cache, engine
 from src.constants.workflow import Status
-from src.models.tables import audit, cases, evidence, runs
-from src.services import domain
+from src.models.tables import audit, cases, evidence, run_quotas, runs
+from src.services import domain, quota
 from src.utils.encoding import canonical
 from src.utils.time import utc_time
 
@@ -48,9 +48,16 @@ def make_case(title, payload, actor):
 
 def enqueue(case_id, actor):
     with engine.begin() as conn:
-        found(conn, cases, case_id)
+        case = found(conn, cases, case_id)
+        try:
+            demand = quota.demand_for(case['payload'])
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        quota.ensure_registered(conn, demand)
         run_id = conn.execute(runs.insert().values(case_id=case_id, status=Status.QUEUED,
                               owner=actor, created_at=utc_time())).inserted_primary_key[0]
+        conn.execute(run_quotas.insert().values(run_id=run_id, demand=demand, ready=0))
+        quota.allocate_queued(conn)
         log(conn, actor, 'enqueue', run_id)
         result = found(conn, runs, run_id)
     try:
@@ -63,17 +70,28 @@ def enqueue(case_id, actor):
 
 
 def claim():
-    ready = or_(runs.c.status == Status.QUEUED,
-                and_(runs.c.status == Status.RUNNING, runs.c.started_at < utc_time(-600)))
+    stale = and_(runs.c.status == Status.RUNNING, runs.c.started_at < utc_time(-600))
+    # 排队执行须已拿齐额度；额度登记上线前的旧执行直接放行。中断恢复的
+    # 执行沿用原借额，无需重新分配。
+    fresh = and_(runs.c.status == Status.QUEUED,
+                 or_(run_quotas.c.ready == 1, run_quotas.c.run_id.is_(None)))
     with engine.begin() as conn:
-        run = conn.execute(select(runs.c.id, runs.c.case_id).where(ready).order_by(runs.c.id)
-                           .limit(1).with_for_update(skip_locked=True)).first()
-        if not run:
+        candidate = conn.execute(
+            select(runs.c.id, runs.c.case_id)
+            .select_from(runs.outerjoin(run_quotas, run_quotas.c.run_id == runs.c.id))
+            .where(or_(fresh, stale)).order_by(runs.c.id).limit(1)).first()
+        if not candidate:
+            return None
+        locked = conn.execute(
+            select(runs.c.id).where(runs.c.id == candidate.id,
+                                    or_(runs.c.status == Status.QUEUED, stale))
+            .with_for_update(skip_locked=True)).first()
+        if not locked:
             return None
         token = str(uuid.uuid4())
-        conn.execute(runs.update().where(runs.c.id == run.id).values(
+        conn.execute(runs.update().where(runs.c.id == candidate.id).values(
             started_at=utc_time(), status=Status.RUNNING, attempt_token=token))
-        return run.id, token, found(conn, cases, run.case_id)['payload']
+        return candidate.id, token, found(conn, cases, candidate.case_id)['payload']
 
 
 def finish(run_id, token, result=None, error=None):
@@ -84,9 +102,13 @@ def finish(run_id, token, result=None, error=None):
                         runs.c.attempt_token == token, runs.c.status == Status.RUNNING)
                         .values(status=status, finished_at=utc_time(), error=error)).rowcount
         if not count:
+            # 旧进程持过期令牌回来，无权归还借额。
             return
         if result is not None:
             conn.execute(evidence.insert().values(run_id=run_id, report=result, digest=digest))
+        quota.release_for_run(conn, run_id)
+        # 归还后立刻按队列顺序补额，出借库自己的排队单排在前面。
+        quota.allocate_queued(conn)
         log(conn, 'worker', status.value, run_id)
 
 

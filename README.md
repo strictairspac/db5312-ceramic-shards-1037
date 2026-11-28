@@ -8,6 +8,15 @@
 - 预检批次
 - 重分片预算
 - 搬迁清单
+- 试算额度借用
+
+## 试算额度借用
+
+每座窑口库登记一份试算额度（字节）。提交试算时，按盘点批次的现有归属和字节数在对应库占用额度；本库余量先抵，不够才向有空闲额度的库借差额。涉及多库的试算拿齐额度才开跑；出借库一旦有试算排队就停止出借，已开跑的借额保留到试算结束，归还后按队列顺序先补给出借库自己的排队单。执行中断恢复时沿用原借额，旧进程持过期令牌回来无权归还。所有分配在数据库事务内串行完成，并发借用同一库的余量不会超发。
+
+- `GET /quotas` 查看各库额度、占用、借出和排队需求；`POST /quotas`（经办员）登记或调整额度，未登记的库按零额度自动登记。
+- `GET /runs/{执行编号}/quota` 查询该执行借自哪座库、借了多少、在等什么（缺口与原因）。
+- 执行记录页面会显示所选执行的额度占用、借入记录和等待原因。
 
 ## 本地运行
 
@@ -46,6 +55,8 @@ docker compose up -d --build --wait
 | redis | Redis 7，追加日志卷保存队列唤醒信号 |
 
 编辑 `backend/src/services/domain.py` 可修改试算方法与业务表单说明。API 路由、数据定义和页面位于 `backend/src/routes/`、`backend/src/models/` 与 `frontend/src/pages/`。开发时更新源文件后重新构建对应服务。
+
+后端测试不依赖 MySQL 与 Redis，在 `backend` 目录下用 `python -m unittest discover -s tests` 运行（SQLite 驱动额度分配与端到端流程）。
 
 `.env.example` 提供 `FRONTEND_PORT`、`BACKEND_PORT`、`DB_PORT`、`DB_PASSWORD`、`AUTH_KEY` 、`SEED_DEMO` 与 `NETWORK_SUBNET`。修改 `NETWORK_SUBNET` 可避开本机现有容器网段。所有发布的端口绑定本机回环地址。接入独立部署前需配置自己的凭据并按业务范围做独立验收。
 
